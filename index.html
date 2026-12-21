@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Beyond Earth — An interactive journey through space</title>
+    <link rel="stylesheet" href="style.css">
+    <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+</head>
+
+<body>
+    <main id="space"></main>
+    <div class="shade"></div>
+    <header>
+        <div class="brand"><i></i>Beyond Earth</div>
+        <button id="map" aria-label="Mission index"><span id="count">01</span><span id="bars"></span>06</button>
+        <div class="tools">
+    <button id="menu" aria-label="Open journey menu"><i></i></button></div>
+    </header>
+    <section id="info" aria-live="polite">
+        <div class="meta"><b id="chapter"></b><em></em><span id="year"></span></div>
+        <h1 id="title"></h1>
+        <p id="copy"></p>
+    </section>
+    <div id="tag"><span></span><strong id="object"></strong></div>
+    <div id="destination"></div>
+    <div id="choices" hidden></div>
+    <footer><button id="scroll"><i></i><span id="hint">Scroll to explore</span></button>
+        <div id="position"></div>
+        <div class="arrows"><button id="prev" aria-label="Previous encounter">←</button><button id="next"
+                aria-label="Next encounter">→</button></div>
+    </footer>
+    <dialog id="index">
+        <div class="meta">Journey index <button id="close" aria-label="Close">×</button></div>
+        <nav></nav>
+        <p>Use the scroll wheel, swipe or press the arrow keys to travel. Return to a fork to change course.</p><button
+            id="motion"></button>
+    </dialog>
+    <div id="finale" hidden><canvas id="warp"></canvas><button id="reset" hidden>Start over</button></div>
+    <script type="module" src="src/main.js"></script>
+</body>
+
+</html>
