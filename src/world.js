@@ -1,311 +1,349 @@
 import * as T from 'three'
 import {GLTFLoader} from '../vendor/loaders/GLTFLoader.js'
 import {DRACOLoader} from '../vendor/loaders/DRACOLoader.js'
-const V=T.Vector3, PI=Math.PI, tau=2*PI, tex=new T.TextureLoader(), loader=new GLTFLoader()
-loader.setDRACOLoader(new DRACOLoader().setDecoderPath('./vendor/draco/'))
-const cache={}
-function texture(file){return cache[file]??=tex.load('./assets/'+file)}
-function group(parent,x=0,y=0,z=0){let g=new T.Group;parent.add(g);g.position.set(x,y,z);return g}
-function mesh(p,geo,mat,x=0,y=0,z=0){let m=new T.Mesh(geo,mat);p.add(m);m.position.set(x,y,z);return m}
-const metal=(color,metalness=.6,roughness=.35)=>new T.MeshStandardMaterial({color,metalness,roughness})
-const silver=metal(0xd3dae5),gold=metal(0xffae42),panel=metal(0x223d82),black=metal(0x272d37)
-function ball(p,r,mat,x,y,z){return mesh(p,new T.SphereGeometry(r,48,32),mat,x,y,z)}
-function box(p,w,h,d,mat,x,y,z){return mesh(p,new T.BoxGeometry(w,h,d),mat,x,y,z)}
-function rod(p,a,b,r,mat=silver){a=new V(...a);b=new V(...b);let m=mesh(p,new T.CylinderGeometry(r,r,a.distanceTo(b),10),mat);m.position.lerpVectors(a,b,.5);m.quaternion.setFromUnitVectors(new V(0,1,0),b.sub(a).normalize());return m}
 import {MeshoptDecoder} from '../vendor/meshopt_decoder.module.js'
 import {fleet,starfield} from './fleet.js'
-loader.setMeshoptDecoder(MeshoptDecoder)
-function model(p,id,size){
- loader.loadAsync('./assets/Bennu_1_1.glb').then(({scene:m})=>{
- const bounds=new T.Box3().setFromObject(m),wrap=group(p)
- wrap.scale.setScalar(size/Math.max(...bounds.getSize(new V).toArray()))
- m.position.sub(bounds.getCenter(new V));wrap.add(m)
- })
-}
+import {createTrajectory} from './trajectory.js'
+const V=T.Vector3,PI=Math.PI,tau=PI*2
+const sun=new V(-.62,.52,.52).normalize(),tex=new T.TextureLoader(),cache={}
+const loader=new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath('./vendor/draco/')).setMeshoptDecoder(MeshoptDecoder)
+const mix=T.MathUtils.lerp, S=(x,a,b)=>T.MathUtils.smoothstep(x,a,b)
+function texture(file,linear=false){const key=file+linear;if(cache[key])return cache[key];let m=tex.load('./assets/'+file);m.colorSpace=linear?T.NoColorSpace:T.SRGBColorSpace;m.anisotropy=4;return cache[key]=m}
+function group(p,x=0,y=0,z=0){const g=new T.Group();p.add(g);g.position.set(x,y,z);return g}
+function mesh(p,geo,mat,x=0,y=0,z=0){const m=new T.Mesh(geo,mat);p.add(m);m.position.set(x,y,z);return m}
+const sphereLevels=[new T.SphereGeometry(1,36,24),new T.SphereGeometry(1,72,48),new T.SphereGeometry(1,120,80)]
+const seeded=(x)=>{let a=Math.sin(x*127.1+37.9)*43758.5453123;return a-Math.floor(a)}
 function glowMap(){
- let c=document.createElement('canvas');c.width=c.height=256;let ctx=c.getContext('2d'),g=ctx.createRadialGradient(128,128,0,128,128,128)
- for(let [k,v] of [[0,1],[.03,.85],[.12,.36],[.32,.12],[.65,.035],[1,0]])g.addColorStop(k,'rgba(255,255,255,'+v+')')
- ctx.fillStyle=g;ctx.fillRect(0,0,256,256);return new T.CanvasTexture(c)
+ const c=document.createElement('canvas');c.width=c.height=128
+ const ctx=c.getContext('2d'),g=ctx.createRadialGradient(64,64,0,64,64,64)
+ ;[[0,1],[.07,.7],[.2,.31],[.4,.09],[1,0]].forEach(([k,v])=>g.addColorStop(k,'rgba(255,255,255,'+v+')'))
+ ctx.fillStyle=g;ctx.fillRect(0,0,128,128);return new T.CanvasTexture(c)
 }
 const glow=glowMap()
-function flare(p,x,y,z,w,h,color,opacity=1){
- let m=new T.Sprite(new T.SpriteMaterial({map:glow,color,opacity,blending:T.AdditiveBlending,depthWrite:false}));m.scale.set(w,h,1);m.position.set(x,y,z);p.add(m);return m
+function flare(p,x,y,z,w,h,color,opacity=.5){
+ const s=new T.Sprite(new T.SpriteMaterial({map:glow,color,opacity,blending:T.AdditiveBlending,depthWrite:false}));s.scale.set(w,h,1);s.position.set(x,y,z);p.add(s);return s
 }
-function planet(p,name,r,x,y,z,tint=0x78beff){
- let root=group(p,x,y,z),earth=name==='earth',moon=name==='moon',gas=['jupiter','saturn','venus','uranus','neptune'].includes(name)
- let surface=texture(earth?'earth_atmos_2048.jpg':moon?(innerWidth<600?'moon_lroc_color_poles_1k.jpg':'moon_lroc_color_2k.jpg'):name+'.jpg')
- let uniforms={day:{value:surface},night:{value:earth?texture('earth_lights_2048.png'):surface},clouds:{value:earth?texture('fair.png'):surface},color:{value:new T.Color(tint)},time:{value:0}}
- let m=mesh(root,new T.SphereGeometry(r,128,80),new T.ShaderMaterial({uniforms,
- vertexShader:`varying vec3 n,v; varying vec2 u; void main(){u=uv;n=normalMatrix*normal;vec4 pos=modelViewMatrix*vec4(position,1.);v=-pos.xyz;gl_Position=projectionMatrix*pos;}`,
- fragmentShader:`varying vec3 n,v; varying vec2 u; uniform sampler2D day,night,clouds;uniform vec3 color;uniform float time;
- void main(){
- vec3 N=normalize(n);float d=dot(N,normalize(vec3(-.87,.62,${earth?'-.39':'.15'})));float f=1.-max(dot(N,normalize(v)),0.);
- vec3 a=texture2D(day,u).rgb;
- ${earth?'float cl=texture2D(clouds,vec2(fract(u.x+time*.00043),u.y)).a;a=mix(a*vec3(.75,1.,1.25),vec3(1.),cl*.82);':''}
- float light=smoothstep(-.13,.52,d);vec3 c=a*(.055+1.18*light);
- ${earth?'c+=texture2D(night,u).rgb*vec3(1.9,1.15,.52)*(1.-light);c+=vec3(.01,.047,.11)*(1.-light);':''}
- c+=color*pow(f,3.)*(.08+1.25*smoothstep(-.5,.5,d))*${moon?'.08':'1.'};
- gl_FragColor=vec4(c,1.);}`}))
- m.rotation.y=earth?2.05:moon?-PI/2:.5
- if(!moon){
- const shell=mesh(root,new T.SphereGeometry(r*1.105,128,80),new T.ShaderMaterial({side:T.BackSide,transparent:true,depthWrite:false,blending:T.AdditiveBlending,uniforms,
- vertexShader:`varying vec3 n,v;void main(){n=normalMatrix*normal;vec4 pos=modelViewMatrix*vec4(position,1.);v=-pos.xyz;gl_Position=projectionMatrix*pos;}`,
- fragmentShader:`varying vec3 n,v;uniform vec3 color;void main(){vec3 N=normalize(n);float k=abs(dot(N,normalize(v)));float d=dot(N,vec3(-.8,.65,0.));gl_FragColor=vec4(color,exp(-abs(k-.425)*18.)*(.1+max(0.,d)*1.12));}`}))
+// A linear HDR environment generated from a directional sun and surrounding sky.
+function lightingEnvironment(renderer){
+ const w=256,h=128,data=new Float32Array(w*h*4)
+ for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+  let phi=(i/w-.5)*tau,theta=j/h*PI
+  let x=Math.sin(theta)*Math.cos(phi),y=Math.cos(theta),z=Math.sin(theta)*Math.sin(phi)
+  const d=Math.max(0,x*sun.x+y*sun.y+z*sun.z),key=17*Math.pow(d,165),fill=.52*Math.pow(Math.max(0,-x*.6+y*.4-z*.6),14)
+  let k=4*(j*w+i);data[k]=.028+key+fill*.55;data[k+1]=.046+key*.89+fill*.81;data[k+2]=.075+key*.69+fill;data[k+3]=1
  }
- root.userData.tick=t=>{uniforms.time.value=t;m.rotation.y=(earth?2.05:moon?-PI/2:.5)+t*(gas?.027:.019)}
+ const img=new T.DataTexture(data,w,h,T.RGBAFormat,T.FloatType);img.mapping=T.EquirectangularReflectionMapping;img.needsUpdate=true
+ const pmrem=new T.PMREMGenerator(renderer),target=pmrem.fromEquirectangular(img);img.dispose();pmrem.dispose();return target.texture
+}
+// Reference maps with linear-light shading, surface detail, ocean specular and city-light masks.
+const planetVertex=`varying vec2 vUV;varying vec3 n,p;void main(){vUV=uv;n=normalize(mat3(modelMatrix)*normal);p=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`
+function planet(parent,name,r,x,y,z,tint=0x7eaaff,settings={}){
+ const earth=name==='earth',moon=name==='moon',solid=['moon','mars','pluto'].includes(name)
+ const file=earth?'earth_atmos_2048.jpg':moon?'moon_lroc_color_2k.jpg':name+'.jpg'
+ const root=group(parent,x,y,z)
+ const mat=new T.ShaderMaterial({uniforms:{
+  day:{value:texture(file)},night:{value:texture(earth?'earth_lights_2048.png':file)},cloud:{value:texture(earth?'fair.png':file,true)},
+  tint:{value:new T.Color(tint)},time:{value:0},sun:{value:sun},detail:{value:solid?.36:.07}},
+ vertexShader:planetVertex, fragmentShader:`
+ varying vec2 vUV;varying vec3 n,p;uniform sampler2D day,night,cloud;uniform vec3 tint,sun;uniform float time,detail;
+ float lum(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
+ void main(){
+ vec3 N=normalize(n),V=normalize(cameraPosition-p);
+ vec2 uv=vUV;vec3 a=texture2D(day,uv).rgb;
+ vec3 t=normalize(cross(vec3(0.,1.,0.),N)+vec3(.00001)),b=normalize(cross(N,t));
+ float h=lum(a);vec2 e=vec2(.0011,.0011);
+ float hx=lum(texture2D(day,uv+vec2(e.x,0.)).rgb)-h,hy=lum(texture2D(day,uv+vec2(0.,e.y)).rgb)-h;
+ N=normalize(N-detail*(t*hx+b*hy));
+ float d=dot(N,sun),lit=smoothstep(-.08,.15,d),ndl=max(0.,d),rim=pow(1.-max(0.,dot(N,V)),3.);
+ ${earth?`float cl=texture2D(cloud,vec2(fract(uv.x+time*.00032),uv.y)).a;
+ float cshadow=texture2D(cloud,vec2(fract(uv.x+time*.00032+.004),uv.y-.004)).a;
+ a*=1.-cshadow*.24;
+ float sea=smoothstep(.03,.30,a.b-a.r)*smoothstep(.01,.16,a.b-a.g);
+ float spec=pow(max(0.,dot(N,normalize(sun+V))),125.)*sea*(1.-cl)*2.7;
+ a=mix(a,vec3(.71,.79,.86),cl*.81);
+ vec3 result=a*(.034+1.82*ndl)+spec*vec3(1.,.88,.64);
+ result+=texture2D(night,uv).rgb*vec3(2.7,1.5,.48)*(1.-lit)*(.92-cl*.62);
+ result+=vec3(.011,.033,.08)*(1.-lit)+tint*rim*(.09+.26*lit);
+ `:`vec3 result=a*(.038+1.75*ndl);result+=a*.08*lit;
+ result+=tint*rim*lit*${solid?'.013':'.06'};`}
+ gl_FragColor=vec4(result,1.);
+ #include <tonemapping_fragment>
+ #include <colorspace_fragment>
+ }`})
+ const globe=mesh(root,sphereLevels[2],mat);globe.scale.setScalar(r)
+ globe.rotation.y=earth?2.1:moon?-1.4:.45
+ if(!moon&&settings.atmos!==false){
+  const uniforms={center:{value:new V()},radius:{value:r},outer:{value:r*(earth?1.055:1.067)},sun:{value:sun},tint:{value:new T.Color(tint)},strength:{value:earth?1.0:name==='mars'?.44:.65}}
+  // Short analytic ray integration for a thin, illuminated atmosphere.
+  const shell=mesh(root,sphereLevels[1],new T.ShaderMaterial({transparent:true,depthWrite:false,blending:T.AdditiveBlending,side:T.FrontSide,uniforms,
+   vertexShader:planetVertex,fragmentShader:`
+   varying vec2 vUV;varying vec3 n,p;uniform vec3 center,sun,tint;uniform float radius,outer,strength;
+   void main(){
+    vec3 ray=normalize(p-cameraPosition),o=cameraPosition-center;float B=dot(o,ray),C=dot(o,o)-outer*outer;
+    float disc=B*B-C;if(disc<0.)discard;float a=max(0.,-B-sqrt(disc)),b=-B+sqrt(disc);
+    float ground=B*B-(dot(o,o)-radius*radius);if(ground>0.){float hit=-B-sqrt(ground);if(hit>a)b=min(b,hit);}
+    float stepSize=max(0.,b-a)/7.;float accum=0.;
+    for(int i=0;i<7;i++){vec3 q=o+ray*(a+(float(i)+.5)*stepSize);float alt=max(0.,(length(q)-radius)/(outer-radius));float density=exp(-alt*4.9);float term=smoothstep(-.20,.18,dot(normalize(q),sun));accum+=density*term*stepSize;}
+    float angle=dot(-ray,sun);float phase=.65+.35*angle*angle;
+    vec3 col=tint*(.85+phase*.42);float aOut=1.-exp(-accum/(outer-radius)*.40*strength);
+    gl_FragColor=vec4(col,aOut);
+    #include <colorspace_fragment>
+   }`}))
+  shell.scale.setScalar(uniforms.outer.value);root.userData.atmos=uniforms
+ }
+ root.userData.tick=(time,camera)=>{
+  globe.rotation.y=(earth?2.1:moon?-1.4:.45)+(root.userData.extraYaw||0)+time*(name==='jupiter'?.045:earth?.028:.019)
+  mat.uniforms.time.value=time
+  if(root.userData.atmos){root.getWorldPosition(root.userData.atmos.center.value)}
+  const dist=camera.position.distanceTo(root.getWorldPosition(tmp))
+  globe.geometry=sphereLevels[dist>70?0:dist>32?1:2]
+ }
  return root
 }
-function encounter(id){
- const g=new T.Group,world=group(g)
- let color=0x488aff
- if(id==='start'||id==='vostok'){
- let e=planet(world,'earth',5.6,4.35,-1.45,-3)
- e.rotation.z=-.36
- if(id==='vostok'){e.position.set(1,-5,-2);e.scale.setScalar(1.28);}
- }else if(['moon','eagle','luna','rise'].includes(id)){
- let m=planet(world,'moon',4.1,3.45,-.2,-3)
- if(id==='moon')m.position.x=.3
- if(id==='luna')m.rotation.y=PI
- if(id==='eagle'||id==='rise'){m.position.set(1,-8,-4);m.scale.setScalar(2.12);planet(world,'earth',1.35,id==='rise'?1:5.4,2.55,-6);}
- }else if(['venus','mars','jupiter','ice','saturn','pluto'].includes(id)){
- let name=id==='ice'?'neptune':id
- color=({venus:0xffad48,mars:0xff6034,jupiter:0xdf995e,saturn:0xf8cb80,ice:0x4679ff,pluto:0x9aceff})[id]
- let m=planet(world,name,id==='saturn'?2.65:4,3.9,-.4,-3,color)
- if(id==='ice'){let uranus=planet(world,'uranus',1.22,-3,3.2,-10,0x88e7ea);uranus.name='uranus'}
- if(id==='pluto')planet(world,'moon',.93,-1,2.7,-6)
- if(id==='saturn'){
- let rings=group(m);rings.rotation.set(1.24,.18,-.3,'ZXY')
- for(let i=0;i<100;i++){
- let r=3.12+i*.029;if(i>68&&i<74)continue
- mesh(rings,new T.RingGeometry(r,r+.029,160),new T.MeshBasicMaterial({color:i<22?0x958579:0xdac69d,transparent:true,side:T.DoubleSide,opacity:.23+Math.random()*.53,depthWrite:false}))
- }
- }
- }else if(id==='small'||id==='bennu'||id==='comet'){
- let rock=group(world,id==='small'?0:3.8,-.45,-2)
- if(id==='comet'){
- for(let i of [0,1]){
- let geo=new T.IcosahedronGeometry(i?1.67:2.24,18),a=geo.attributes.position
- for(let j=0;j<a.count;j++){let v=new V().fromBufferAttribute(a,j);v.multiplyScalar(1+.09*Math.sin(v.x*4)*Math.cos(v.y*3)+.036*Math.sin(v.z*21));a.setXYZ(j,v.x,v.y,v.z)}
- geo.computeVertexNormals();mesh(rock,geo,metal(0x776f69,0,.96),i*-1.9,i*2.45-1,0)
- }
- for(let i=0;i<8;i++)flare(rock,1.7,i*.23,-1,10,.38,0x8cbdee,.36)
- }else model(rock,'rock',7)
- rock.userData.tick=t=>rock.rotation.y=t*.07
+const tmp=new V()
+function rings(parent,r){
+ const ring=mesh(parent,new T.RingGeometry(r*1.22,r*2.25,192,1),new T.ShaderMaterial({
+  side:T.DoubleSide,transparent:true,depthWrite:false,uniforms:{tint:{value:new T.Color('#d5bb8d')},radius:{value:r}},
+  vertexShader:`varying vec2 ring;varying vec3 wp;void main(){ring=position.xy;wp=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader:`varying vec2 ring;varying vec3 wp;uniform vec3 tint;uniform float radius;void main(){float q=length(ring)/radius;
+   float band=.54+.19*sin(q*202.)+.09*sin(q*569.)+.13*sin(q*63.);
+   float gap=1.-.95*(smoothstep(1.78,1.79,q)-smoothstep(1.85,1.87,q));
+   float inner=smoothstep(1.22,1.31,q);float outer=1.-smoothstep(2.22,2.25,q);
+   float shadow=1.-.76*smoothstep(.0,.14,ring.x/radius)*(1.-smoothstep(.18,.53,abs(ring.y/radius)));
+   gl_FragColor=vec4(tint*(.50+.52*band)*shadow,clamp(inner*outer*gap*band*.85,0.,1.));
+   #include <colorspace_fragment>
+  }`}))
+ ring.rotation.set(1.08,-.15,-.43);return ring
+}
+function rockGeometry(radius=1,detail=4,seed=1){
+ const g=new T.IcosahedronGeometry(radius,detail),a=g.attributes.position,v=new V()
+ for(let i=0;i<a.count;i++){
+  v.fromBufferAttribute(a,i).divideScalar(radius)
+  const n=Math.sin(v.x*4.6+seed)*Math.sin(v.y*5.4-seed)*Math.cos(v.z*6.2)
+  const ridges=1.-Math.abs(Math.sin(v.x*10.7+v.y*7.3)*Math.cos(v.z*13.6))
+  const f=1+.13*n+.055*ridges+.023*Math.sin(v.x*40+v.y*17+v.z*29)
+  v.multiplyScalar(radius*f);a.setXYZ(i,v.x,v.y,v.z)
+ }g.computeVertexNormals();return g
+}
+const rockMat=new T.MeshStandardMaterial({color:0x78777b,roughness:.95,metalness:.025,flatShading:false})
+function rocky(root,kind,r){
+ if(kind==='comet'){
+  mesh(root,rockGeometry(r*.74,5,3),rockMat,0,0,0)
+  mesh(root,rockGeometry(r*.57,5,7),rockMat,-r*.84,r*.55,-r*.03)
+  // Narrow dust jets use one batched point buffer and drift on the GPU.
+  const n=1100,positions=[],seeds=[]
+  for(let i=0;i<n;i++){positions.push(seeded(i+10),seeded(i+231),seeded(i+991));seeds.push(seeded(i+724))}
+  const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(positions,3));g.setAttribute('seed',new T.Float32BufferAttribute(seeds,1))
+  const mat=new T.ShaderMaterial({transparent:true,depthWrite:false,blending:T.AdditiveBlending,uniforms:{clock:{value:0}},
+   vertexShader:`attribute float seed;uniform float clock;varying float opacity;void main(){float t=fract(position.x+clock*.075);vec3 p=vec3(-.65-t*10.,.6+(position.y-.5)*t*3.8,.9+(position.z-.5)*t*2.8);opacity=(1.-t)*(.2+seed*.5);vec4 v=modelViewMatrix*vec4(p,1.);gl_Position=projectionMatrix*v;gl_PointSize=clamp(23./-v.z,1.,3.);}`,
+   fragmentShader:`varying float opacity;void main(){float r=length(gl_PointCoord-.5)*2.;gl_FragColor=vec4(.73,.83,1.,opacity*(1.-smoothstep(.2,1.,r)));}`})
+  const jets=new T.Points(g,mat);jets.frustumCulled=false;root.add(jets);root.userData.jets=mat
  }else{
- flare(world,0,1,-5,20,1,0xffb665,.38);flare(world,0,1,-5,.35,.35,0x9aefff)
+  const fallback=mesh(root,rockGeometry(r,6,1),rockMat);fallback.scale.y=.89
+  if(kind==='bennu')loader.loadAsync('./assets/Bennu_1_1.glb').then(({scene})=>{
+   let b=new T.Box3().setFromObject(scene),center=b.getCenter(new V()),size=Math.max(...b.getSize(new V).toArray()),wrap=group(root)
+   scene.position.sub(center);wrap.scale.setScalar(r*2/size);wrap.add(scene);fallback.visible=false
+  }).catch(()=>{})
  }
- flare(world,3,.3,-9,26,19,color,.42)
- if(id==='start'){flare(world,.76,2.85,-1,5,5,0x69bcff);flare(world,.76,2.85,-1,7,.08,0xafdfff)}
- return {g,world,update(t){world.children.forEach(o=>o.userData.tick?.(t))}}
+ root.userData.spin=true
+}
+function asteroidBelt(parent,count,radius=8){
+ const mesh=new T.InstancedMesh(rockGeometry(1,1,2),new T.MeshStandardMaterial({color:0x777477,roughness:.89,flatShading:true}),count)
+ const q=new T.Object3D()
+ for(let i=0;i<count;i++){
+  const a=seeded(i*4+1)*tau,dist=radius+seeded(i*4+2)*13,sz=.035+.31*seeded(i*4+3)**3
+  q.position.set(Math.cos(a)*dist,(seeded(i*4+4)-.5)*5.5,Math.sin(a)*dist)
+  q.rotation.set(a,a*2,a*4);q.scale.setScalar(sz);q.updateMatrix();mesh.setMatrixAt(i,q.matrix)
+  mesh.setColorAt(i,new T.Color().setHSL(.06+seeded(i)*.06,.13,.36+seeded(i+88)*.28))
+ }
+ mesh.computeBoundingSphere();parent.add(mesh);return mesh
 }
 export function createWorld(container){
- let renderer=new T.WebGLRenderer({antialias:true,alpha:false,powerPreference:'high-performance'}),scene=new T.Scene,camera=new T.PerspectiveCamera(46,1,.05,360)
- container.append(renderer.domElement);scene.background=new T.Color(0x020510)
- const ambient=new T.HemisphereLight(0xd5eaff,0x4a5b83,1.35);scene.add(ambient)
- for(let [x,y,z,c,i] of [[-6,7,3,0xfff4df,3.3],[5,2,-4,0x71caff,4],[2,-2,2,0xff8844,.65]]){
- let l=new T.DirectionalLight(c,i);l.position.set(x,y,z);scene.add(l)}
- let env=document.createElement('canvas');env.width=512;env.height=256;let ctx=env.getContext('2d'),grad=ctx.createLinearGradient(0,0,0,256)
- ;['#162236','#a5b5cd','#ffffff','#12213a','#02050a','#6487a1','#151c31'].forEach((c,i)=>grad.addColorStop([0,.29,.42,.46,.58,.76,1][i],c))
- ctx.fillStyle=grad;ctx.fillRect(0,0,512,256);ctx.fillStyle='white';ctx.fillRect(90,0,25,164);ctx.fillRect(350,30,50,110)
- scene.environment=new T.CanvasTexture(env);scene.environment.mapping=T.EquirectangularReflectionMapping
- scene.add(camera)
- const hud=group(camera,0,0,-10),ships=fleet(hud,loader)
- const sky=group(scene)
- const galaxy=ball(sky,220,new T.MeshBasicMaterial({map:texture('galaxy.png'),side:T.BackSide,color:0x232940,depthWrite:false}))
- const far=starfield(sky,59000,375,145,1.55),near=starfield(sky,6500,135,64,2.1)
- far.position.z=-105;near.position.z=-47
- const flecks=starfield(scene,1300,48,105,2.1)
- const beam=flare(hud,0,0,4.4,.45,.45,0xff7624),light=new T.PointLight(0xffc69c,1,3)
- hud.add(light)
- const lines=Array.from({length:4},()=>ribbon(hud)),bodies={},pointer=new V(),cursor=new V()
- const mix=T.MathUtils.lerp,S=(a,b,v)=>T.MathUtils.smoothstep(v,a,b)
- let mobile,places=[],curves=[],lastTime=0
- const direction=[-1,-1,1,1,-1,1,-1,1,-1,1,-1,1]
- const slot=[0,0,1,1,2,3,4,5,6,7,8,9]
- function layout(){
-  mobile=innerWidth<=innerHeight;camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()
-  renderer.setPixelRatio(Math.min(devicePixelRatio,mobile?1.35:1.6));renderer.setSize(innerWidth,innerHeight)
-  places=[new V()]
-  for(let i=0;i<9;i++){
-   let A=places[i],side=direction[i+1],dx=(side>0?(mobile?.278:.39):-.255)*camera.aspect*104
-   const B=A.clone().add(new V(dx,mobile?20:side>0?31:25,-112))
-   places.push(B)
-   // Approach the limb first, then bank away into a long outbound arc.
-   let over=[0,2,4,6,8].includes(i)
-   let elbow=over?[2.2,5.55,-12]:[-2.1,2.15,-12]
-   if(i===1||i===7)elbow=[-3.55,4.75,-12]
-   curves[i]=new T.CatmullRomCurve3([A,A.clone().add(new V(over?-.5:-1.6,1.1,-5)),A.clone().add(new V(...elbow)),A.clone().add(new V(dx*.19,7.8,-26)),A.clone().add(new V(dx*.5+side*6,13,-59)),B.clone().add(new V(-dx*.12,-3.7,-0+18)),B])
-  }
+ const renderer=new T.WebGLRenderer({antialias:true,alpha:false,powerPreference:'high-performance'})
+ renderer.outputColorSpace=T.SRGBColorSpace;renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.15
+ container.append(renderer.domElement)
+ const scene=new T.Scene();scene.background=new T.Color(0x010207)
+ const camera=new T.PerspectiveCamera(45,1,.07,540);scene.add(camera)
+ const amb=new T.HemisphereLight(0xb3cfff,0x2a2740,.62);scene.add(amb)
+ for(const [pos,color,power] of [[sun,0xfff1d8,3.0],[new V(.8,.15,-.6),0x689ffa,1.25],[new V(.1,-1,.25),0xffad6e,.38]]){
+  const l=new T.DirectionalLight(color,power);l.position.copy(pos).multiplyScalar(40);scene.add(l)
  }
- layout();addEventListener('resize',layout)
- addEventListener('pointermove',e=>pointer.set(e.clientX/innerWidth-.5,.5-e.clientY/innerHeight,0))
- function body(key){
-  if(!bodies[key]){
-   let s=bodies[key]=encounter(key);scene.add(s.g)
-   if(key==='comet'){
-    const ph=ships.load('philae')
-    ph.ready.then(()=>{let lander=ph.clone();lander.visible=true;lander.position.set(-1.4,2.94,.82);s.world.children[0].add(lander)})
-   }
-  }
-  return bodies[key]
+ try{scene.environment=lightingEnvironment(renderer)}catch(e){console.warn('Environment map fallback',e)}
+ const route=createTrajectory(scene),nodes=route.nodes
+ const ships=fleet(scene,loader)
+ const sky=group(scene),galaxy=mesh(sky,new T.SphereGeometry(230,48,32),new T.ShaderMaterial({side:T.BackSide,depthWrite:false,uniforms:{map:{value:texture('galaxy.png')}},
+ vertexShader:`varying vec3 d;varying vec2 vUV;void main(){d=normalize(position);vUV=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+ fragmentShader:`varying vec3 d;varying vec2 vUV;uniform sampler2D map;
+ float hash(vec3 p){p=fract(p*.3183099+vec3(.1,.23,.35));p*=17.;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
+ float noise(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z);}
+ void main(){vec3 n=normalize(d);float band=exp(-pow((n.y+.19*n.x+.08)*4.7,2.));float detail=.54*noise(n*5.)+.27*noise(n*13.)+.13*noise(n*30.)+.06*noise(n*52.);float cloud=band*smoothstep(.3,.71,detail);vec3 neb=mix(vec3(.008,.015,.04),vec3(.028,.014,.029),noise(n*3.));vec3 c=vec3(.0017,.0022,.0045)+neb*cloud+texture2D(map,vUV).rgb*.35;gl_FragColor=vec4(c,1.);
+ #include <colorspace_fragment>
+ }`}))
+ galaxy.rotation.set(.23,.1,-.52)
+ const far=starfield(sky,29000,410,240,1.15),near=starfield(sky,5200,235,165,1.43)
+ far.position.z=-115;near.position.z=-65
+ // The closer layer is sparse and drifts against the sky during flight.
+ const dust=starfield(sky,420,65,130,1.6);dust.position.z=-70
+ let earthrise=null;
+ const bodies={},bodyMap={start:'earth',vostok:'earth',moon:'moon',eagle:'moon',luna:'moon',rise:'moon',venus:'venus',mars:'mars',jupiter:'jupiter',ice:'ice',saturn:'saturn',pluto:'pluto',comet:'comet',bennu:'bennu',small:'small'}
+ const defs={
+ earth:['start','earth',7.6,6.9,-3.1,-13.5,0x55a9ff],
+ moon:['moon','moon',6.1,8.2,-1.8,-14,0xa1a6ad],
+ venus:['venus','venus',5.6,6.1,-1.8,-10,0xffb16a],
+ mars:['mars','mars',5.65,6.9,-1.2,-11,0xd8754c],
+ jupiter:['jupiter','jupiter',7.0,7.9,-2.2,-12.5,0xe8bd9b],
+ ice:['ice','neptune',5.65,6.9,-1.5,-11.5,0x6697e9],
+ saturn:['saturn','saturn',4.0,6.4,-.9,-13,0xdec895],
+ pluto:['pluto','pluto',2.95,5.3,-.9,-8.5,0xadc7e9]
  }
- function point(x,y,z){let h=2*Math.tan(23*PI/180)*(10-z);return new V((x-.5)*camera.aspect*h,(.5-y)*h,z)}
- const peek=new V()
- function draw(ids,pos,t,reduced,tag,dest,choices,selected,warp=0){
-  const dt=Math.max(0,Math.min(.12,t-lastTime));lastTime=t
-  const i=Math.floor(pos),u=pos-i,key=ids[i],next=ids[i+1],k=slot[i],shared=k===slot[i+1]
-  const gate=key==='moon'||key==='small',fan=!choices.hidden
-  const phase=shared?0:u,dir=direction[k+1],turn=Math.sin(PI*phase)**2
-  const along=S(0,1,phase)**1.42
-  const branch=selected<0?0:selected-1
-  const activeKey=i<=1?'start':i<=3?'moon':key
-  let j=shared?i+2:i+1
-  const future=ids[j]
-  if(i===2&&!ids[3])j=3
-  for(let s of Object.values(bodies))s.g.visible=false
-  const active=body(activeKey)
-  const arrival=future&&future!=='end'?body(future):null
-  const at=places[k]
-  cursor.lerp(reduced?new V():pointer,.06)
-  camera.position.copy(at)
-  if(!shared&&curves[k])curves[k].getPointAt(along,camera.position)
-  camera.position.z+=10
-  camera.position.x+=cursor.x*.36+(i===9?branch*turn*3:0)
-  camera.position.y+=cursor.y*.18
-  if(i===2)camera.position.x+=branch*1.2*Math.sin(PI*u)
-  camera.rotation.set(-.095*Math.sin(phase*2*PI)*turn+cursor.y*.017,-dir*.13*turn-cursor.x*.025,dir*.23*Math.sin(phase*PI*2)*turn+.03*cursor.x)
-  camera.updateMatrixWorld(true)
-  sky.position.copy(camera.position);sky.rotation.set(.1*Math.sin(t*.016),.065*pos+.006*t,-.22+.08*Math.sin(pos))
-  galaxy.rotation.set(.25,0,-.52)
-  for(const layer of [far,near,flecks])layer.material.uniforms.time.value=t
-  near.rotation.z=t*.004;near.position.x=1.1*Math.sin(t*.075)
-  flecks.position.copy(camera.position);flecks.position.z-=55-(pos*42+t*.75)%10
-  flecks.material.uniforms.opacity.value=.15+turn*.85
-  function place(s,n,progress){
-   s.g.visible=true;s.g.position.copy(places[n]);s.g.rotation.set(0,0,0);s.g.scale.setScalar(1)
-   s.world.position.set(mobile?-1.65:0,mobile?1.45:0,0)
-   const main=s.world.children[0]
-   if(n===0){
-    let f=S(0,1,progress)
-    main.position.set(4.35-2.6*f,-1.45-2.7*f,-3);main.scale.setScalar(1+.18*f)
-    s.world.children.at(-1).visible=s.world.children.at(-2).visible=f<.25
+ function makeBody(key){
+  if(bodies[key])return bodies[key]
+  if(key==='end')return null
+  let def=defs[key],r=new T.Group();scene.add(r);r.name='encounter/'+key
+  const prim=def?nodes[def[0]]:nodes[key]
+  r.position.copy(prim)
+  const objects=[]
+  const add=(name,rad,x,y,z,tint,options)=>{const m=planet(r,name,rad,x,y,z,tint,options);objects.push(m);return m}
+  let major
+  if(def){
+   const [_,name,rad,x,y,z,tint]=def
+   major=add(name,rad,x,y,z,tint)
+   if(key==='earth')major.rotation.z=-.23
+   if(key==='mars')add('moon',.39,1.9,5.2,-17,0x91847e,{atmos:false})
+   if(key==='jupiter')add('moon',.92,2.5,4.6,-8,0xa8a082,{atmos:false})
+   if(key==='ice'){add('uranus',2.6,-10.0,5.8,16,0x91dede)}
+   if(key==='saturn'){
+    rings(major,rad);add('venus',1.05,-1.4,-2.9,-14.5,0xe5b870)
    }
-   if(n===1){
-    let f=S(2,3,progress),luna=ids[3]==='luna'
-    main.position.set(.3+f*(luna?3:1),-.2-f*(luna?0:6.9),-3)
-    main.scale.setScalar(1+f*(luna?.18:.89));main.rotation.y=luna?PI*f:.15*f
-    if(!s.earth){s.earth=planet(s.world,'earth',1.13,2.6,3.1,-9)}
-    s.earth.visible=ids[3]==='rise'&&f>.05
-    s.earth.scale.setScalar(f)
-   }
-   if(n===6)s.world.position.y-=1.12
-   if(n===5){
-    let uranus=s.world.getObjectByName('uranus')
-    uranus.scale.setScalar(S(6.54,6.78,progress)*(1-S(6.79,6.95,progress)))
-    uranus.position.set(-3.6,3.4,9)
-   }
-   if(n===8&&ids[10]==='bennu')main.rotation.z=-.24
-   s.update(t)
-  }
-  place(active,k,pos)
-  if(!shared&&phase>.53)active.g.visible=false
-  if(arrival)place(arrival,k+1,pos)
-  if(arrival){
-   arrival.world.children[0].getWorldPosition(peek);peek.project(camera)
-  }
-  const toggle=ids[10]==='bennu'&&pos>=10.35&&pos<10.68
-  const craftAt=n=>n===2?(ids[3]||'vostok'):n===9?(ids[10]||'saturn'):ids[n]
-  const currentCraft=toggle?'hayabusa':craftAt(Math.round(pos))
-  const candidates=i===1||i===2?['luna','rise','eagle']:i===8||i===9?['bennu','comet','pluto','hayabusa']:[]
-  for(let id of candidates)ships.load(id)
-  if(next)ships.load(craftAt(i+1))
-  const approach=fan?1:gate?1-S(0,.56,u):0
-  let x=mix(mobile?.53:.60,mobile?.23:.438,approach)+dir*turn*(mobile?.123:.166)
-  let y=mix(mobile?.393:.47,mobile?.42:.435,approach)+.013*Math.sin(t*.56)-turn*.055
-  if(gate)y+=branch*.105*Math.sin(u*PI)
-  if(i===0)x-=.06*Math.sin(u*PI)
-  x+=cursor.x*.025;y+=cursor.y*.023
-  let anchor=point(x,y,5.92)
-  ships.draw(currentCraft,anchor,t,dt,reduced,dir*.68*Math.sin(phase*PI)+Math.sin(t*.36)*.045,approach)
-  light.position.copy(anchor).add(new V(-.6,.16,.8))
-  tag.style.left=Math.min(innerWidth-190,x*innerWidth+innerHeight*.105)+'px'
-  tag.style.top=Math.max(92,y*innerHeight-innerHeight*.155)+'px'
-  if(toggle)tag.querySelector('strong').textContent='Hayabusa2'
-  else if(currentCraft==='bennu')tag.querySelector('strong').textContent='OSIRIS-REx'
-  // Follow the projected destination, banking into the next leg on approach.
-  for(let n=1;n<=3;n++)lines[n].visible=false
-  beam.visible=fan
-
-  if(fan){
-   beam.position.copy(point(x,y,4.4));beam.material.opacity=.72
-   lines[0].set([[-.1,.03],[x*.43,.14],[x*.4,y],[x,y]],t,1,false)
+   if(key==='pluto')add('moon',.89,-.65,2.75,-11,0xa7acb8,{atmos:false})
+  }else if(key==='small'){
+   major=group(r,3,1,-8);asteroidBelt(r,260,8)
   }else{
-   const bank=S(.52,.98,phase),side=k===9?-1:dir
-   const following=k>=8?-1:direction[k+2]
-   const sign=mix(side,following,bank)
-   const aim=d=>d>0?(mobile?.78:.88):.24
-   const px=arrival?T.MathUtils.clamp((1+peek.x)/2,.06,.96):aim(side)
-   const py=arrival?T.MathUtils.clamp((1-peek.y)/2,.085,.53):.19
-   const ex=mix(px,aim(following),bank),ey=mix(py,following>0?.20:.25,bank)
-   // Both halves share one tangent. Leave breathing room before the preview.
-   const ax=x,ay=y+(mobile?.075:.088)+.026*turn
-   const dx=ex-ax,dy=ey-ay
-   const gap=Math.min(.46,(mobile?.10:.065)/Math.max(.01,Math.hypot(dx,dy)))
-   const tx=dx*(1-gap)*.38
-   const ty=-(.15+.09*turn+.045*(1-sign*sign))+(gate?branch*.055*approach:0)
-   const tail=.5-.69*sign
-   lines[0].set([[tail,1.16-.36*Math.abs(sign)],[tail+.14*sign,1.04-.30*turn],
-     [ax-tx,ay-ty],[ax,ay]],t,1,false)
-   lines[1].set([[ax,ay],[ax+tx,ay+ty],
-     [ex-dx*(gap+.23)+.08*sign*turn,ey-dy*gap-.085+.13*turn],
-     [ex-dx*gap,ey-dy*gap]],t,1,true)
+   major=group(r,6,-.7,-9);rocky(major,key,key==='comet'?3.05:3.2)
+   if(key==='bennu'){
+    let other=group(r,-3,3,-17);rocky(other,'ryugu',1.5);objects.push(other)
+   }
+   if(key==='comet'){
+    const philae=ships.load('philae')
+    philae.ready.then(()=>{const m=philae.clone();m.visible=true;m.position.set(-2.1,2.25,.5);major.add(m)})
+   }
   }
+  const info={root:r,major,objects}
+  bodies[key]=info;return info
+ }
+ function ensureFor(ids,index){
+  const desired=new Set()
+  const current=bodyMap[ids[index]],prevBody=bodyMap[ids[index-1]]
+  if(current)desired.add(current)
+  if(ids[index]==='small')desired.add('small')
+  // One upcoming planet at a time; the previous encounter remains for close flybys.
+  if(prevBody)desired.add(prevBody)
+  for(let j=index+1;j<ids.length;j++){
+   const id=ids[j]
+   if(id==='small'){desired.add('small');break}
+   if(bodyMap[id]&&bodyMap[id]!==current){desired.add(bodyMap[id]);break}
+  }
+  for(const gate of ['moon','small']){
+   const i=ids.indexOf(gate)
+   if(i>=0&&Math.abs(index-i)<=1){
+    // At the second junction the three previews are represented by distinct miniature bodies.
+    if(gate==='small'&&!ids[i+1])for(let k of ['pluto','comet','bennu'])desired.add(k)
+    else if(gate==='small'&&ids[i+1])desired.add(ids[i+1])
+    if(gate==='moon')desired.add('moon')
+   }
+  }
+  for(let key of desired)makeBody(key)
+  for(const [key,b] of Object.entries(bodies))b.root.visible=desired.has(key)
+  return desired
+ }
+ let mobile=false,quality='auto',ratio=1,lastT=0,frames=0,slow=0,fast=0,prev=performance.now(),pointer=new T.Vector2(),cursor=new T.Vector2()
+ function size(){
+  mobile=innerWidth<innerHeight;camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()
+  let cap=quality==='high'?1.85:quality==='low'?1:1.45
+  ratio=Math.min(devicePixelRatio,mobile?1.25:cap)
+  renderer.setPixelRatio(ratio);renderer.setSize(innerWidth,innerHeight)
+ }
+ size();addEventListener('resize',size)
+ addEventListener('pointermove',e=>pointer.set(e.clientX/innerWidth-.5,.5-e.clientY/innerHeight),{passive:true})
+ const anchor=new V(),direction=new V(),view=new V(),tagPoint=new V(),nextPoint=new V(),shipOffset=new V()
+ let hovered=null
+ container.dataset.renderer='WebGL 2'
+ function draw(ids,pos,t,reduced,tag,dest,choices,selected,warp=0){
+  const now=performance.now(),frameMs=now-prev;prev=now
+  if(quality==='auto'&&!document.hidden&&!reduced&&frameMs<180){
+   frames++;slow+=frameMs>27?1:0;fast+=frameMs<20?1:0
+   if(frames>=90){let nr=ratio;if(slow>65)nr=Math.max(.75,ratio-.15);else if(fast>80)nr=Math.min(devicePixelRatio,mobile?1.25:1.45,ratio+.10)
+    if(Math.abs(nr-ratio)>.05){ratio=nr;renderer.setPixelRatio(ratio);renderer.setSize(innerWidth,innerHeight)}
+    frames=slow=fast=0
+   }
+  }
+  const dt=reduced?0:Math.min(.065,Math.max(0,t-lastT));lastT=t
+  const frame=route.sample(ids,pos),i=frame.i,u=frame.u,key=frame.a,next=frame.b
+  anchor.copy(frame.position);direction.copy(frame.tangent)
+  if(pos>=11&&warp>0){const out=route.curves['end/out'];out.getPointAt(warp*.22,anchor);out.getTangentAt(warp*.22,direction)}
+  cursor.lerp(reduced?new T.Vector2():pointer,.06)
+  const forkIndex=['moon','small'].map(k=>ids.indexOf(k)).find(j=>j>=0&&Math.abs(pos-j)<.6)
+  const forkInfluence=forkIndex===undefined?0:1-S(Math.abs(pos-forkIndex),.12,.62)
+  const moonLeg=1-S(Math.abs(pos-3),.12,.75)
+  const distance=mobile?14.9:12.1+moonLeg*2.1
+  const offX=mobile?-.45:-camera.aspect*1.5
+  const gateOffset=mobile?0:forkInfluence*1.5
+  camera.position.copy(anchor).add(new V(offX+gateOffset+cursor.x*.48, (mobile?-2.4:1.35)+cursor.y*.38,distance))
+  view.set(.09+direction.x*.15+cursor.x*.035+moonLeg*(mobile?.13:.42),mobile?-.02:.018+direction.y*.1-moonLeg*.05,-1).normalize()
+  camera.up.set(.055*direction.x*Math.sin(PI*u),1,0);camera.lookAt(tmp.copy(camera.position).add(view));camera.updateMatrixWorld(true)
+  sky.position.copy(camera.position);near.rotation.y=t*.004;far.rotation.y=t*.001;dust.rotation.z=pos*.12+t*.006
+  for(let l of [near,far,dust])l.material.uniforms.time.value=t
+  dust.material.uniforms.opacity.value=.13+.18*Math.sin(PI*u)**2+warp*.5
+  const visible=ensureFor(ids,i)
+  const riseActive=ids[3]==='rise'&&pos>2.6&&pos<3.56
+  if(riseActive&&!earthrise){
+   const parent=group(scene);parent.position.copy(nodes.rise)
+   earthrise=planet(parent,'earth',1.65,8,4.4,-30,0x55a9ff)
+  }
+  if(earthrise){earthrise.parent.visible=riseActive;if(riseActive)earthrise.userData.tick(t,camera)}
+  if(bodies.moon)bodies.moon.major.userData.extraYaw=ids[3]==='luna'?Math.PI*S(pos,2.1,3):0
+  for(const key of visible){
+   const b=bodies[key];for(const m of b.objects)m.userData.tick?.(t,camera)
+   if(b.major?.userData.spin)b.major.rotation.y=t*.036
+   if(b.major?.userData.jets)b.major.userData.jets.uniforms.clock.value=t
+  }
+  // The spacecraft follows the same spline as the ribbon, including selected branch paths.
+  let craft=ids[Math.round(pos)]
+  if(craft==='moon')craft=ids[3]||'vostok'
+  if(craft==='small')craft=ids[10]||'saturn'
+  const hayabusa=craft==='bennu'&&pos>10.36&&pos<10.72
+  if(hayabusa)craft='hayabusa'
+  for(const k of [ids[i+1],ids[i+2]])if(k&&!['small','moon'].includes(k))ships.load(k)
+  if(key==='moon'||next==='moon')for(const k of ['eagle','luna','rise'])ships.load(k)
+  if(key==='small'||next==='small')for(const k of ['pluto','comet','bennu','hayabusa'])ships.load(k)
+  shipOffset.copy(anchor).add(new V(0,.36,0))
+  const bank=direction.x*.6*Math.sin(PI*u)+.16*direction.x
+  const shown=ships.draw(craft,shipOffset,t,dt,reduced,bank,forkInfluence*.24)
+  tagPoint.copy(shipOffset).add(new V(.35,.55,0)).project(camera)
+  tag.style.left=Math.min(innerWidth-175,Math.max(8,(tagPoint.x*.5+.5)*innerWidth+18))+'px'
+  tag.style.top=Math.max(90,Math.min(innerHeight*.78,(.5-tagPoint.y*.5)*innerHeight-12))+'px'
+  if(hayabusa)tag.querySelector('strong').textContent='Hayabusa2'
+  else if(craft==='bennu')tag.querySelector('strong').textContent='OSIRIS-REx'
+  hovered=choices.querySelector('button:hover,button:focus-visible')?.dataset.route||null
+  route.update(ids,pos,t,hovered,selected,dt)
+  // Project the next real world object. No substitute object or trail endpoint.
   dest.style.opacity=0
-  if(fan){
-   const focus=choices.querySelector(':hover,:focus-visible')
-   Array.from(choices.children).forEach((el,j)=>{
-    let r=el.getBoundingClientRect(),ex=r.left/innerWidth,ey=(r.top+r.height/2)/innerHeight
-    lines[j+1].set(mobile?[[x,y],[x-.2+j*.064,y+.04],[.035,ey],[ex,ey]]:
-     [[x,y],[mix(x,ex,.4),y],[mix(x,ex,.61),ey],[ex,ey]],t,focus&&focus!==el?.29:1,false)
-   })
-  }else if(arrival){
-   const ex=(1+peek.x)/2,ey=(1-peek.y)/2
-   dest.style.opacity=(1-S(.05,.23,phase))*(mobile?.82:1)
-   dest.style.left=Math.max(90,Math.min(innerWidth-90,ex*innerWidth))+'px'
-   dest.style.top=(ey+(ey>.24?-.076:.075))*innerHeight+'px'
-   dest.textContent=({moon:'The Moon',mars:'Mars',ice:'Neptune',small:'Small worlds',bennu:'Bennu',comet:'Comet 67P'})[future]||future
+  let nxt=ids[Math.min(i+1,ids.length-1)]
+  if(nxt==='vostok')nxt='moon'
+  if(nxt&&bodyMap[nxt]===bodyMap[key])nxt=ids[i+2]
+  const nextBody=bodies[bodyMap[nxt]]
+  if(nextBody&&nxt!==key&&choices.hidden&&nxt!=='end'){
+   nextBody.major.getWorldPosition(nextPoint);nextPoint.project(camera)
+   if(nextPoint.z<1 && Math.abs(nextPoint.x)<.92 && Math.abs(nextPoint.y)<.85 && (mobile || nextPoint.x>-.22 || nextPoint.y>.25)){
+    dest.textContent='NEXT  /  '+(({'ice':'Neptune','moon':'The Moon','rise':'Earthrise','eagle':'The Moon','luna':'The Moon','bennu':'Bennu','comet':'67P','small':'Small worlds'})[nxt]||nxt)
+    dest.style.left=((nextPoint.x*.5+.5)*innerWidth)+'px';dest.style.top=((.5-nextPoint.y*.5)*innerHeight+31)+'px'
+    dest.style.opacity=String(1-S(u,.12,.56))
+   }
   }
   renderer.render(scene,camera)
  }
- draw.reset=()=>{ships.reset();cursor.set(0,0,0);pointer.set(0,0,0);lastTime=0}
+ draw.reset=()=>{ships.reset();lastT=0;cursor.set(0,0);pointer.set(0,0)}
+ draw.quality=q=>{quality=q;size()}
+ draw.debug=()=>({calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,pixelRatio:ratio})
  return draw
-}
-
-// Camera-facing light ribbon with a fine luminous centre and travelling highlights.
-function ribbon(scene){
- const n=100,geo=new T.PlaneGeometry(1,1,n,1)
- const mat=new T.ShaderMaterial({transparent:true,depthWrite:false,depthTest:true,blending:T.AdditiveBlending,side:T.DoubleSide,
- uniforms:{clock:{value:0},power:{value:1},taper:{value:0}},
- vertexShader:`varying vec2 v;void main(){v=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
- fragmentShader:`varying vec2 v;uniform float clock,power,taper;void main(){
- float d=abs(v.y-.5)*2.;float k=1.-taper*.78*v.x;d/=k;
- float pulse=pow(max(cos(v.x*8.-clock*2.),0.),20.);
- vec3 col=vec3(1.,.18,.026)*(.64*exp(-d*8.)+.16*exp(-d*3.))+vec3(1.,.48,.18)*exp(-d*29.)+vec3(1.,.83,.53)*exp(-d*76.);
- gl_FragColor=vec4(col*(1.+pulse*.8),power*(1.-smoothstep(.7,1.,d))*(1.-taper*smoothstep(.92,1.,v.x)));}`})
- let m=mesh(scene,geo,mat);m.frustumCulled=false;m.renderOrder=3
- m.set=(coords,t,power,taper)=>{
-  m.visible=true;mat.uniforms.clock.value=t;mat.uniforms.power.value=power;mat.uniforms.taper.value=+taper
-  const a=geo.attributes.position,cp=new V(),tg=new V()
-  let curve=new T.CubicBezierCurve3(...coords.map(([x,y])=>new V(innerWidth*x,innerHeight*y,0)))
-  const h=2*Math.tan(23*PI/180)*5.6/innerHeight
-  for(let j=0;j<=n;j++){
-   let c=curve.getPoint(j/n,cp),d=curve.getTangent(j/n,tg),w=Math.min(34,innerHeight*.032)
-   for(let k=0;k<=1;k++){
-    let q=(k?1:-1)*w
-    a.setXYZ(j+k*(n+1),(c.x-q*d.y-innerWidth/2)*h,(innerHeight/2-c.y-q*d.x)*h,4.4)
-   }
-  }
-  a.needsUpdate=true
- }
- return m
 }

@@ -1,6 +1,6 @@
 import { stops, chapters, forks, route } from "./story.js";
 import { createWorld } from "./world.js";
-import { finish, preview } from "./finale.js";
+import { finish, preview, prepare } from "./finale.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -113,7 +113,7 @@ dialog.onclick = (e) => {
 };
 
 function go(n) {
-  if (extra) {
+  if (extra || lead) {
     extra = lead = 0;
     preview(0);
   }
@@ -184,7 +184,7 @@ function scroll(delta, touch = false) {
 
       const elapsed = gap > 220 ? 60 : Math.min(160, gap);
 
-      extra = Math.min(2000, Math.max(0, extra + Math.sign(delta) * elapsed));
+      extra = Math.min(1000, Math.max(0, extra + Math.sign(delta) * elapsed));
 
       if (delta < 0 && extra < 65) extra = 0;
     }
@@ -254,7 +254,7 @@ addEventListener("keydown", (e) => {
 });
 
 function show(key) {
-  current = key;
+  current = key; if(key==="end" && draw) prepare();
 
   let [chapter, year, title, copy, label] = stops[key],
     options = forks[key];
@@ -276,7 +276,7 @@ function show(key) {
   $("hint").textContent = options
     ? "Choose a path"
     : key === "end"
-      ? "Enter hyperspace"
+      ? "Enter wormhole"
       : "Scroll to explore";
 
   document.body.classList.toggle("fork", !!options);
@@ -297,7 +297,7 @@ function show(key) {
       mission +
       "</small></span>";
 
-    button.onclick = () => {
+    button.dataset.route=id;button.onclick = () => {
       if (key === "moon") {
         a = id;
         b = null;
@@ -326,10 +326,10 @@ function frame(now) {
   if (ending || dialog.open) return;
 
   if (extra || lead) {
-    lead += (extra / 2000 - lead) * (1 - Math.exp(-dt * 16));
+    lead += (extra / 1000 - lead) * (1 - Math.exp(-dt * 16));
 
     if (!extra && lead < 0.001) lead = 0;
-    if (extra === 2000 && lead > 0.966) return finale();
+    if (extra === 1000 && lead > 0.966) return finale();
 
     preview(lead);
   }
@@ -389,7 +389,7 @@ function frame(now) {
     gate && pos === i
       ? "Choose a path"
       : pos === 11
-        ? "Enter hyperspace"
+        ? "Enter wormhole"
         : "Scroll to explore";
 
   const dest = $("destination"),
@@ -397,7 +397,8 @@ function frame(now) {
 
   if (!draw) dest.hidden = true;
 
-  draw?.(ids, pos, time, reduced, $("tag"), dest, $("choices"), selected);
+  draw?.(ids, pos, time, reduced, $("tag"), dest, $("choices"), selected, lead);
 }
 
 requestAnimationFrame(frame);
+if(location.hash==="#epilogue")finale();

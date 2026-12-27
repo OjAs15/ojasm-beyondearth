@@ -1,4 +1,5 @@
 import * as T from 'three'
+import {mergeGeometries} from '../vendor/utils/BufferGeometryUtils.js'
 const V=T.Vector3
 // [asset, longest displayed dimension, pitch, yaw, bank]
 const catalog={
@@ -9,6 +10,26 @@ const catalog={
  saturn:['Cassini',1.33,.22,-.45,.16],pluto:['New_Horizons',1.23,.19,-.4,.14],
  comet:['rosetta_3d_printable',1.77,.38,-.28,-.3],bennu:['Osiris_Rex',1.42,.28,-.52,.2],
  end:['voyager_12',1.88,.24,-.27,.15],hayabusa:['hayabusa2',1.52,.35,-.32,.22],philae:['rosetta philae',.39,.35,-.2,.2]
+}
+// Merge static, compatible submeshes by material. Preserve other meshes intact.
+function batchStatic(root){
+ root.updateMatrixWorld(true);const inverse=new T.Matrix4().copy(root.matrixWorld).invert(),groups=new Map()
+ root.traverse(m=>{
+  if(!m.isMesh||m.isSkinnedMesh||m.morphTargetInfluences||m.children.length||Array.isArray(m.material)||m.material.transparent||!m.geometry.attributes.position)return
+  const geo=m.geometry,attrs=Object.keys(geo.attributes).sort()
+  if(attrs.some(k=>geo.attributes[k].isInterleavedBufferAttribute))return
+  const signature=m.material.uuid+'|'+!!geo.index+'|'+attrs.map(k=>k+':'+geo.attributes[k].itemSize+':'+geo.attributes[k].array.constructor.name+':'+geo.attributes[k].normalized).join(',')
+  if(!groups.has(signature))groups.set(signature,[]);groups.get(signature).push(m)
+ })
+ for(const list of groups.values()){
+  if(list.length<3)continue
+  const parts=list.map(m=>m.geometry.clone().applyMatrix4(new T.Matrix4().multiplyMatrices(inverse,m.matrixWorld)))
+  let merged
+  try{merged=mergeGeometries(parts,false)}catch(e){}
+  parts.forEach(g=>g.dispose())
+  if(!merged)continue
+  const combined=new T.Mesh(merged,list[0].material);root.add(combined);list.forEach(m=>m.removeFromParent())
+ }
 }
 export function fleet(parent,loader){
  const assets={},ships={},pivot=new T.Group();parent.add(pivot)
@@ -28,9 +49,9 @@ export function fleet(parent,loader){
     body.traverse(m=>{if(!m.isMesh)return
      let geom=m.geometry.clone(),a=geom.attributes.position,colors=[]
      geom.computeBoundingBox()
-     const bounds=geom.boundingBox,center=bounds.getCenter(new V)
+     const bounds=geom.boundingBox,center=bounds.getCenter(new V),width=Math.max(1e-5,bounds.getSize(new V).x)
      for(let i=0;i<a.count;i++){
-      let v=Math.abs(a.getX(i)-center.x)/bounds.getSize(new V).x
+      let v=Math.abs(a.getX(i)-center.x)/width
       let c=new T.Color(v<.084?0xffb755:v%0.054<.005?0x90acd2:0x203579)
       colors.push(c.r,c.g,c.b)
      }
@@ -38,6 +59,7 @@ export function fleet(parent,loader){
      m.geometry=geom;m.material=new T.MeshStandardMaterial({vertexColors:true,metalness:.58,roughness:.38})
     })
    }
+   batchStatic(body)
    root.userData.loaded=true
    return root
   }).catch(err=>console.error(name,err))
