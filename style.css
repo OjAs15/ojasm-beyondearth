@@ -57,3 +57,29 @@ nav button:last-child i{background-color:#153559;background-blend-mode:screen;bo
 @media(prefers-reduced-motion:reduce){#index[open]{animation:none}}
 
 #finale:not(.locked){pointer-events:none}
+#finale.locked{background:#010203}
+#finale:not(.locked) #flightUI,#flightUI[hidden],#launch[hidden]{display:none}
+#flightUI,#waterline,#vapor{position:absolute;inset:0;pointer-events:none}
+#vapor,#waterline{opacity:0}
+#vapor{background:#010203}
+#waterline{background:radial-gradient(ellipse at 50% 0%,#416f7588,#032530ec 60%,#00050aff),url(assets/atmos.png) center/160%;background-blend-mode:multiply;mix-blend-mode:multiply}
+#flightUI{background:linear-gradient(transparent 65%,#01050c91)}
+.flightTools,#flightTitle,#launch{position:absolute;right:var(--pad);bottom:7%}
+.flightTools{top:5%;bottom:auto;display:flex;align-items:center;gap:15px;pointer-events:auto}
+.flightTools label,#pause{display:flex;align-items:center;gap:10px;background:#07121d77;border:1px solid #fff3;padding:9px 14px;border-radius:30px;font:11px Mono;color:white}
+#effects{width:72px;accent-color:#ff965e}
+#flightTitle{left:var(--pad);right:auto;text-shadow:0 2px 14px #000;transition:opacity .55s;opacity:0}
+#flightTitle strong{display:block;font:400 clamp(32px,4vw,80px)/1.32 Space;letter-spacing:-.056em}
+#flightUI small,#clock,#seconds{font:11px Mono;letter-spacing:.085em;text-transform:uppercase}
+#launch{pointer-events:auto;text-align:left;min-width:300px;padding:18px 22px;background:#051019db;backdrop-filter:blur(16px);border:1px solid #ffbe935c;border-radius:12px;color:white}
+#launch small{display:block;color:#ffac7c;margin-bottom:8px}
+#launch b{font:20px Space}
+#seconds{float:right;margin-top:6px}
+#launch i{display:block;height:2px;background:#ff915c;margin-top:13px;transform-origin:left;transform:scaleX(var(--left))}
+@media(max-width:760px){#launch{left:5%;right:5%;bottom:4%;min-width:0}#flightTitle{bottom:auto;top:15%}#flightUI small,#clock{font-size:9px}}
+@media(min-aspect-ratio:1/1) and (max-width:960px){#destination{display:none}}
+#loss{position:absolute;left:5%;right:5%;top:46%;transform:translateY(-50%);text-align:center;pointer-events:none}
+#loss small{color:#ef976c;font:12px Mono;letter-spacing:.35em;text-transform:uppercase}
+#loss p{font:400 clamp(19px,2.2vw,36px)/1.4 Space;color:#e7e8ec;letter-spacing:-.035em;margin:24px auto 0;max-width:35em;text-wrap:balance}
+#finale.lost #reset{transform:translateY(clamp(98px,15vh,160px))}
+#finale.lost .flightTools{visibility:hidden}

@@ -1,4 +1,4 @@
-# Beyond Earth V3 model credits
+# Beyond Earth V5.1 model credits
 GLBs supplied for this project. Embedded credits are reproduced below where available. Display changes include scale, orientation, lighting and material adjustments. Check each source before reuse.
 
 ## Apollo Lunar Module.glb
@@ -88,3 +88,6 @@ Supplied model. Check the original download for terms.
 - license — CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - source — https://sketchfab.com/3d-models/voyager-12-edac5c8bbbec4321b49bff0da2ca4fda
 - title — Voyager 1&2
+## Ranger RF-31D
+Ranger RF-31D from Interstellar by Al Mon, remix of Mark Toth's GrabCAD model. User-supplied Printables model 21246. https://www.printables.com/model/21246-ranger-rf-31d-from-interstellar
+The two derived Ranger mesh buffers (quantized, aligned, with material masks) are shared under the same CC BY-NC-SA 4.0 license as the supplied model. https://creativecommons.org/licenses/by-nc-sa/4.0/
